@@ -264,6 +264,54 @@ claude-code-transcripts all -o ./archive --quiet
 
 ---
 
+### Bonus Use Case 13: Export as Markdown
+
+**Goal:** Get a plain text Markdown file instead of HTML.
+
+```bash
+claude-code-transcripts json session.jsonl -o ./output --format markdown
+```
+
+**Result:** Creates `session.md` with the full transcript in Markdown format, perfect for including in documentation or GitHub repos.
+
+---
+
+### Bonus Use Case 14: Filter Recent Sessions Only
+
+**Goal:** Archive only sessions from the last month.
+
+```bash
+claude-code-transcripts all --since 2024-01-01 --until 2024-01-31
+```
+
+**Use case:** When you only want to process a specific date range.
+
+---
+
+### Bonus Use Case 15: Custom Styling
+
+**Goal:** Apply your own CSS to the transcript.
+
+```bash
+# Create a custom.css with your styles
+echo ".message.user { background: #e0f7fa; }" > custom.css
+
+# Apply it
+claude-code-transcripts json session.jsonl --css-file custom.css
+```
+
+**Result:** Your custom styles are appended to the default CSS.
+
+---
+
+### Bonus Use Case 16: Dark Mode
+
+**Goal:** View transcripts in dark mode.
+
+Simply click the moon/sun icon in the header of any generated HTML transcript. Your preference is saved in your browser.
+
+---
+
 ## Command Cheat Sheet
 
 | Goal | Command |
@@ -277,6 +325,10 @@ claude-code-transcripts all -o ./archive --quiet
 | See more sessions | `claude-code-transcripts local --limit 30` |
 | Include source file | `claude-code-transcripts json FILE -o FOLDER --json` |
 | Link to GitHub | `claude-code-transcripts json FILE --repo OWNER/REPO` |
+| Export as Markdown | `claude-code-transcripts json FILE --format markdown` |
+| Custom CSS | `claude-code-transcripts json FILE --css-file custom.css` |
+| Filter by date | `claude-code-transcripts all --since 2024-01-01` |
+| Filter by project | `claude-code-transcripts all --project myproject` |
 
 ---
 

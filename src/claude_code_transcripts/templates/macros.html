@@ -101,6 +101,73 @@
 </div>
 {%- endmacro %}
 
+{# Skill tool #}
+{% macro skill_tool(skill_name, args, tool_id) %}
+<div class="tool-use skill-tool" data-tool-id="{{ tool_id }}">
+<div class="tool-header"><span class="tool-icon">🎯</span> Skill: <span class="skill-name">{{ skill_name }}</span></div>
+{%- if args %}
+<div class="tool-description">Args: {{ args }}</div>
+{%- endif -%}
+</div>
+{%- endmacro %}
+
+{# WebFetch tool #}
+{% macro web_fetch_tool(url, prompt, tool_id) %}
+<div class="tool-use web-fetch-tool" data-tool-id="{{ tool_id }}">
+<div class="tool-header"><span class="tool-icon">🌐</span> WebFetch</div>
+<div class="tool-description"><a href="{{ url }}" target="_blank" rel="noopener">{{ url }}</a></div>
+{%- if prompt %}
+<div class="truncatable"><div class="truncatable-content"><pre>{{ prompt }}</pre></div><button class="expand-btn">Show more</button></div>
+{%- endif -%}
+</div>
+{%- endmacro %}
+
+{# WebSearch tool #}
+{% macro web_search_tool(query, tool_id) %}
+<div class="tool-use web-search-tool" data-tool-id="{{ tool_id }}">
+<div class="tool-header"><span class="tool-icon">🔍</span> WebSearch</div>
+<div class="tool-description">{{ query }}</div>
+</div>
+{%- endmacro %}
+
+{# Task tool #}
+{% macro task_tool(description, subagent_type, prompt, tool_id) %}
+<div class="tool-use task-tool" data-tool-id="{{ tool_id }}">
+<div class="tool-header"><span class="tool-icon">🤖</span> Task: <span class="task-type">{{ subagent_type }}</span></div>
+{%- if description %}
+<div class="tool-description">{{ description }}</div>
+{%- endif -%}
+{%- if prompt %}
+<div class="truncatable"><div class="truncatable-content"><pre>{{ prompt }}</pre></div><button class="expand-btn">Show more</button></div>
+{%- endif -%}
+</div>
+{%- endmacro %}
+
+{# Read tool #}
+{% macro read_tool(file_path, tool_id) %}
+{%- set filename = file_path.split('/')[-1] if '/' in file_path else file_path.split('\\')[-1] if '\\' in file_path else file_path -%}
+<div class="tool-use read-tool" data-tool-id="{{ tool_id }}">
+<div class="tool-header"><span class="tool-icon">📄</span> Read <span class="file-tool-path">{{ filename }}</span></div>
+<div class="file-tool-fullpath">{{ file_path }}</div>
+</div>
+{%- endmacro %}
+
+{# Glob tool #}
+{% macro glob_tool(pattern, path, tool_id) %}
+<div class="tool-use glob-tool" data-tool-id="{{ tool_id }}">
+<div class="tool-header"><span class="tool-icon">📁</span> Glob</div>
+<div class="tool-description"><code>{{ pattern }}</code>{% if path %} in {{ path }}{% endif %}</div>
+</div>
+{%- endmacro %}
+
+{# Grep tool #}
+{% macro grep_tool(pattern, path, output_mode, tool_id) %}
+<div class="tool-use grep-tool" data-tool-id="{{ tool_id }}">
+<div class="tool-header"><span class="tool-icon">🔎</span> Grep</div>
+<div class="tool-description"><code>{{ pattern }}</code>{% if path %} in {{ path }}{% endif %}{% if output_mode %} ({{ output_mode }}){% endif %}</div>
+</div>
+{%- endmacro %}
+
 {# Generic tool use - input_json is pre-formatted so needs |safe #}
 {% macro tool_use(tool_name, description, input_json, tool_id) %}
 <div class="tool-use" data-tool-id="{{ tool_id }}"><div class="tool-header"><span class="tool-icon">⚙</span> {{ tool_name }}</div>
@@ -133,7 +200,7 @@
 
 {# Image block with base64 data URL #}
 {% macro image_block(media_type, data) %}
-<div class="image-block"><img src="data:{{ media_type }};base64,{{ data }}" style="max-width: 100%"></div>
+<div class="image-block"><img src="data:{{ media_type }};base64,{{ data }}" loading="lazy" style="max-width: 100%"></div>
 {%- endmacro %}
 
 {# Commit card (in tool results) #}

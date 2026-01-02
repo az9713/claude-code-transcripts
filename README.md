@@ -5,11 +5,54 @@
 [![Tests](https://github.com/simonw/claude-code-transcripts/workflows/Test/badge.svg)](https://github.com/simonw/claude-code-transcripts/actions?query=workflow%3ATest)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](https://github.com/simonw/claude-code-transcripts/blob/main/LICENSE)
 
-Convert Claude Code session files (JSON or JSONL) to clean, mobile-friendly HTML pages with pagination.
+Convert Claude Code session files (JSON or JSONL) to clean, mobile-friendly HTML pages with pagination. Features syntax highlighting, dark mode, and multiple output formats.
 
 [Example transcript](https://static.simonwillison.net/static/2025/claude-code-microjs/index.html) produced using this tool.
 
 Read [A new way to extract detailed transcripts from Claude Code](https://simonwillison.net/2025/Dec/25/claude-code-transcripts/) for background on this project.
+
+## Features
+
+### Core Features (Original)
+- **HTML transcript generation** - Convert JSON/JSONL sessions to paginated HTML
+- **Tool renderers** - Pretty display for Write, Edit, Bash, TodoWrite tools
+- **GitHub integration** - Git commits link directly to GitHub
+- **Gist publishing** - Share transcripts via GitHub Gist
+- **Batch conversion** - Convert all sessions to a searchable archive
+- **Session picker** - Interactive selection from local and web sessions
+
+### Enhanced Features (New)
+
+The following features were added to extend the original functionality:
+
+#### UI Enhancements
+- **Dark mode toggle** - Click the moon/sun icon in the header to switch themes. Preference is saved to localStorage and respects system preference.
+- **Syntax highlighting** - Code blocks are highlighted using Highlight.js (loaded from CDN)
+- **Image lazy loading** - Images load on-demand for better performance
+
+#### New Tool Renderers
+Seven additional tool renderers for comprehensive Claude Code support:
+- **Skill** - Displays skill invocations with name and arguments
+- **WebFetch** - Shows URL with clickable link and prompt
+- **WebSearch** - Displays search queries
+- **Task** - Shows subagent type, description, and prompt
+- **Read** - Displays file path with extracted filename
+- **Glob** - Shows glob patterns and search paths
+- **Grep** - Displays regex patterns with output mode
+
+#### Output Formats
+- **Markdown export** - Use `--format markdown` to generate `.md` files instead of HTML
+- **Custom CSS** - Use `--css-file` to append your own styles
+- **Custom templates** - Use `--template-dir` to override Jinja2 templates
+
+#### Session Filtering (for `all` command)
+- **Date filtering** - `--since` and `--until` to filter by date range
+- **Project filtering** - `--project` to filter by project name
+- **Size filtering** - `--min-size` to filter by file size in KB
+
+#### Performance
+- **Parallel batch processing** - Uses ThreadPoolExecutor (4 workers) for faster `all` command
+- **Type hints** - Core functions have type annotations for better IDE support
 
 ## Installation
 
@@ -51,6 +94,12 @@ All commands support these options:
 - `--open` - open the generated `index.html` in your default browser (default if no `-o` specified)
 - `--gist` - upload the generated HTML files to a GitHub Gist and output a preview URL
 - `--json` - include the original session file in the output directory
+
+The `local` and `json` commands also support:
+
+- `--format FORMAT` - output format: `html` (default) or `markdown`
+- `--css-file PATH` - custom CSS file to append to the default styles
+- `--template-dir PATH` - custom template directory (templates override defaults)
 
 The generated output includes:
 - `index.html` - an index page with a timeline of prompts and commits
@@ -155,6 +204,17 @@ This works with both JSONL files in the `~/.claude/projects/` folder and JSON se
 
 The `json` command can take a URL to a JSON or JSONL file as an alternative to a path on disk.
 
+### Exporting to Markdown
+
+Export a session as a Markdown file instead of HTML:
+
+```bash
+claude-code-transcripts json session.jsonl -o ./output --format markdown
+claude-code-transcripts local --format markdown
+```
+
+This creates a single `.md` file containing the entire transcript with tool calls formatted as code blocks.
+
 ### Converting all sessions
 
 Convert all your local Claude Code sessions to a browsable HTML archive:
@@ -176,6 +236,10 @@ Options:
 - `--dry-run` - show what would be converted without creating files
 - `--open` - open the generated archive in your default browser
 - `-q, --quiet` - suppress all output except errors
+- `--since DATE` - only include sessions after this date (YYYY-MM-DD)
+- `--until DATE` - only include sessions before this date (YYYY-MM-DD)
+- `--project NAME` - only include sessions from projects matching this name
+- `--min-size KB` - only include sessions larger than this size in KB
 
 Examples:
 
@@ -191,6 +255,29 @@ claude-code-transcripts all -o ./my-archive
 
 # Include agent sessions
 claude-code-transcripts all --include-agents
+
+# Only sessions from the last week
+claude-code-transcripts all --since 2024-01-08
+
+# Only a specific project
+claude-code-transcripts all --project my-project
+
+# Only large sessions
+claude-code-transcripts all --min-size 100
+```
+
+### Customizing output
+
+Override the default CSS with a custom stylesheet:
+
+```bash
+claude-code-transcripts json session.jsonl --css-file ./custom.css
+```
+
+Use custom Jinja2 templates (must include `base.html`, `page.html`, `index.html`, `macros.html`):
+
+```bash
+claude-code-transcripts json session.jsonl --template-dir ./my-templates
 ```
 
 ## Development
@@ -204,3 +291,11 @@ And run your local development copy of the tool like this:
 ```bash
 uv run claude-code-transcripts --help
 ```
+
+## Acknowledgements
+
+This project is inspired by and built upon Simon Willison's work:
+- **Blog post**: [A new way to extract detailed transcripts from Claude Code](https://simonwillison.net/2025/Dec/25/claude-code-transcripts/)
+- **Original repository**: [simonw/claude-code-transcripts](https://github.com/simonw/claude-code-transcripts)
+
+The enhanced features (dark mode, syntax highlighting, new tool renderers, markdown export, session filtering, custom CSS/templates, parallel processing, and type hints) along with their documentation were generated by **Claude Code** using **Claude Opus 4.5**.

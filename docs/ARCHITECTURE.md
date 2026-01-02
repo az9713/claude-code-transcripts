@@ -62,8 +62,11 @@ This document explains the internal architecture of claude-code-transcripts for 
 
 1. **Single-file architecture**: All Python code in `__init__.py` for simplicity
 2. **Stateless processing**: No database, each invocation is independent
-3. **Template-based output**: HTML structure defined in Jinja2 templates
+3. **Template-based output**: HTML structure defined in Jinja2 templates (with override support)
 4. **Progressive enhancement**: Core functionality works; extras (gist, GitHub links) are optional
+5. **Multiple output formats**: HTML (default) and Markdown for different use cases
+6. **Parallel processing**: ThreadPoolExecutor for efficient batch conversion
+7. **Customizable styling**: CSS overrides and custom templates supported
 
 ---
 
@@ -353,6 +356,13 @@ def render_content_block(block):
 | `render_write_tool()` | File creation | Path display, content preview |
 | `render_edit_tool()` | File edits | Diff-like old/new display |
 | `render_bash_tool()` | Shell commands | Command + description |
+| `render_skill()` | Skill invocations | Skill name and arguments |
+| `render_web_fetch()` | WebFetch calls | URL link and prompt |
+| `render_web_search()` | WebSearch queries | Search query display |
+| `render_task()` | Task tool | Subagent type and description |
+| `render_read_tool()` | Read tool | File path with filename |
+| `render_glob_tool()` | Glob patterns | Pattern and path display |
+| `render_grep_tool()` | Grep searches | Pattern and output mode |
 
 ---
 
@@ -416,13 +426,30 @@ html = _macros.message("user", "User", msg_id, timestamp, content)
 | `bash_tool()` | Bash command | command, description, tool_id |
 | `pagination()` | Page navigation | current_page, total_pages |
 
+### Template Customization
+
+Templates support customization through Jinja2's ChoiceLoader:
+
+```python
+# Set custom template directory
+def set_custom_template_dir(template_dir):
+    """Override default templates with custom ones."""
+    custom_loader = FileSystemLoader(template_dir)
+    _jinja_env = Environment(
+        loader=ChoiceLoader([custom_loader, _default_loader]),
+        autoescape=True,
+    )
+```
+
+Custom templates take precedence; missing templates fall back to defaults.
+
 ### CSS Architecture
 
 CSS is embedded in the `CSS` constant using CSS custom properties:
 
 ```css
 :root {
-    /* Color scheme */
+    /* Light mode color scheme */
     --bg-color: #f5f5f5;
     --card-bg: #ffffff;
     --user-bg: #e3f2fd;
@@ -434,6 +461,28 @@ CSS is embedded in the `CSS` constant using CSS custom properties:
     --tool-result-bg: #e8f5e9;
     /* ... */
 }
+
+/* Dark mode overrides */
+[data-theme="dark"] {
+    --bg-color: #1a1a1a;
+    --card-bg: #2d2d2d;
+    --user-bg: #1e3a5f;
+    --user-border: #64b5f6;
+    /* ... */
+}
+```
+
+**CSS customization:**
+```python
+# Append custom CSS
+def set_custom_css(css_content):
+    """Append custom CSS to default styles."""
+    global _custom_css
+    _custom_css = css_content
+
+def get_combined_css():
+    """Get default CSS combined with any custom CSS."""
+    return CSS + "\n/* Custom CSS */\n" + _custom_css if _custom_css else CSS
 ```
 
 **Component classes:**
@@ -566,21 +615,65 @@ def mycommand_cmd(myoption):
 
 ### Adding a New Output Format
 
-Currently only HTML is supported. To add a new format:
+Two formats are supported: HTML (default) and Markdown. To add another:
 
 1. Create a new generator function:
 ```python
-def generate_markdown(json_path, output_file):
-    """Generate Markdown from session file."""
+def generate_my_format(json_path, output_file):
+    """Generate MyFormat from session file."""
     data = parse_session_file(json_path)
-    # Convert to markdown
+    # Convert to format
 ```
 
-2. Add a new CLI command or option:
+2. Add a message renderer:
 ```python
-@cli.command("markdown")
-def markdown_cmd(...):
-    generate_markdown(...)
+def render_message_to_my_format(log_type, message_json, timestamp):
+    """Render a single message to MyFormat."""
+    # Return formatted string
+```
+
+3. Add to CLI format option:
+```python
+@click.option("--format", type=click.Choice(["html", "markdown", "myformat"]))
+def json_cmd(format_type, ...):
+    if format_type == "myformat":
+        generate_my_format(...)
+```
+
+### Parallel Processing
+
+Batch conversion uses ThreadPoolExecutor for parallel processing:
+
+```python
+def generate_batch_html(source_folder, output_dir, max_workers=4):
+    """Convert multiple sessions in parallel."""
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        futures = {
+            executor.submit(convert_session, session): session
+            for session in sessions
+        }
+        for future in as_completed(futures):
+            # Handle results with thread-safe progress tracking
+```
+
+### Session Filtering
+
+The `all` command supports filtering sessions:
+
+```python
+# Filter by date
+if since:
+    sessions = [s for s in sessions if s['timestamp'] >= since]
+if until:
+    sessions = [s for s in sessions if s['timestamp'] <= until]
+
+# Filter by project name
+if project_filter:
+    projects = [p for p in projects if project_filter.lower() in p['name'].lower()]
+
+# Filter by file size
+if min_size:
+    sessions = [s for s in sessions if s['size_kb'] >= min_size]
 ```
 
 ---
@@ -598,10 +691,18 @@ def markdown_cmd(...):
 - All pages are generated before any are written
 - Consider progressive writing for large archives
 
+### Parallel Processing
+
+- Batch conversion uses ThreadPoolExecutor (default: 4 workers)
+- Thread-safe progress tracking prevents race conditions
+- Configurable via `max_workers` parameter
+- Each session is processed independently
+
 ### Network
 
 - API calls use httpx with 30-60 second timeouts
 - Gist creation uploads all files in one call
+- Highlight.js loaded from CDN (requires internet for syntax highlighting)
 
 ---
 

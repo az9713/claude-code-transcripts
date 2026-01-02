@@ -39,6 +39,47 @@ A comprehensive guide for developers who want to contribute to, modify, or exten
 | **Pagination** | Splitting content across multiple pages |
 | **Template** | HTML files with placeholders that get filled with data |
 
+### Enhanced Features (Implementation Details)
+
+The following features were added to extend the original functionality. This section helps developers understand where the code lives and how it works.
+
+#### Dark Mode
+- **CSS**: Lines ~1022-1039 in `__init__.py` - CSS variables for `[data-theme="dark"]`
+- **JavaScript**: Lines ~1178-1200 - Theme toggle logic with localStorage
+- **Templates**: `index.html` and `page.html` - Toggle button in header
+
+#### Syntax Highlighting
+- **Template**: `base.html` - Highlight.js CDN links
+- **JavaScript**: Lines ~1201-1206 - `hljs.highlightAll()` initialization
+
+#### New Tool Renderers (7 tools)
+- **Functions**: `render_skill()`, `render_web_fetch()`, `render_web_search()`, `render_task()`, `render_read_tool()`, `render_glob_tool()`, `render_grep_tool()`
+- **Macros**: `macros.html` - `skill_tool()`, `web_fetch_tool()`, `web_search_tool()`, `task_tool()`, `read_tool()`, `glob_tool()`, `grep_tool()`
+- **Dispatch**: `render_content_block()` function dispatches to appropriate renderer
+
+#### Markdown Export
+- **Function**: `render_message_to_markdown()` - Converts messages to Markdown
+- **Function**: `generate_markdown()` - Main generator function
+- **CLI**: `--format` option added to `json_cmd()` and `local_cmd()`
+
+#### Session Filtering
+- **CLI**: `--since`, `--until`, `--project`, `--min-size` options in `all_cmd()`
+- **Logic**: Filtering applied after `find_all_sessions()` call
+
+#### Custom CSS/Templates
+- **Functions**: `set_custom_template_dir()`, `set_custom_css()`, `get_combined_css()`
+- **Loader**: Uses Jinja2's `ChoiceLoader` with `FileSystemLoader` for custom templates
+- **CLI**: `--css-file` and `--template-dir` options
+
+#### Parallel Processing
+- **Import**: `from concurrent.futures import ThreadPoolExecutor, as_completed`
+- **Function**: `generate_batch_html()` uses ThreadPoolExecutor with 4 workers
+- **Thread safety**: Lock-protected progress counter
+
+#### Type Hints
+- **Import**: `from typing import Optional, List, Dict, Any, Callable, Tuple, Union`
+- **Functions**: Added to `generate_html()`, `generate_markdown()`, `generate_batch_html()`, `parse_session_file()`, `render_message()`, `render_content_block()`
+
 ---
 
 ## Setting Up Your Development Environment
@@ -151,10 +192,12 @@ If tests pass, your development environment is ready!
 | **Python** | Programming language | Main language for this project |
 | **uv** | Package manager | Manages dependencies, faster than pip |
 | **Click** | CLI framework | Makes it easy to build command-line tools |
-| **Jinja2** | Template engine | Generates HTML from templates |
+| **Jinja2** | Template engine | Generates HTML from templates (with ChoiceLoader for custom templates) |
 | **httpx** | HTTP client | Fetches data from URLs and APIs |
 | **Markdown** | Text format | Converts Markdown text to HTML |
 | **pytest** | Test framework | Runs automated tests |
+| **concurrent.futures** | Threading | Parallel batch processing with ThreadPoolExecutor |
+| **Highlight.js** | JS library | Syntax highlighting (CDN-loaded) |
 
 ### Comparison with Traditional Development
 
@@ -208,37 +251,52 @@ claude-code-transcripts/
 The main code lives in `src/claude_code_transcripts/__init__.py`. Here's a map of its sections:
 
 ```python
-# Lines 1-50: Imports and setup
+# Lines 1-60: Imports and setup
 import json, html, os, ...
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Optional, List, Dict, Any, Callable, Tuple, Union
 
-# Lines 50-200: Utility functions
+# Lines 60-250: Utility functions
 def extract_text_from_content(content): ...
 def get_session_summary(filepath): ...
 def find_local_sessions(folder): ...
+def set_custom_template_dir(template_dir): ...  # Template customization
+def set_custom_css(css_content): ...            # CSS customization
 
-# Lines 200-500: Session parsing and batch processing
+# Lines 250-550: Session parsing and batch processing
 def parse_session_file(filepath): ...
-def generate_batch_html(source_folder, output_dir): ...
+def generate_batch_html(source_folder, output_dir, max_workers=4): ...  # Parallel processing
 
-# Lines 500-900: Rendering functions
+# Lines 550-950: Rendering functions
 def render_content_block(block): ...
 def render_message(log_type, message_json, timestamp): ...
+def render_skill(tool_input, tool_id): ...      # Skill tool renderer
+def render_web_fetch(tool_input, tool_id): ...  # WebFetch renderer
+def render_web_search(tool_input, tool_id): ... # WebSearch renderer
+def render_task(tool_input, tool_id): ...       # Task tool renderer
+def render_read_tool(tool_input, tool_id): ...  # Read tool renderer
+def render_glob_tool(tool_input, tool_id): ...  # Glob tool renderer
+def render_grep_tool(tool_input, tool_id): ...  # Grep tool renderer
 
-# Lines 900-1200: CSS and JavaScript constants
-CSS = """..."""
-JS = """..."""
+# Lines 950-1250: CSS and JavaScript constants
+CSS = """..."""  # Includes dark mode CSS variables
+JS = """..."""   # Includes dark mode toggle and highlight.js init
 
-# Lines 1200-1400: Main HTML generation
+# Lines 1250-1500: Main HTML generation
 def generate_html(json_path, output_dir): ...
+def generate_markdown(json_path, output_path): ...  # Markdown export
 
-# Lines 1400-2100: CLI commands
+# Lines 1500-2200: CLI commands
 @cli.command("local")
-def local_cmd(...): ...
+def local_cmd(...): ...  # Supports --format, --css-file, --template-dir
 
 @cli.command("json")
-def json_cmd(...): ...
+def json_cmd(...): ...   # Supports --format, --css-file, --template-dir
 
-# Line 2121: Entry point
+@cli.command("all")
+def all_cmd(...): ...    # Supports --since, --until, --project, --min-size
+
+# Line 2200+: Entry point
 def main():
     cli()
 ```
@@ -636,14 +694,50 @@ CSS = """
     --card-bg: #ffffff;
     /* ... */
 }
+
+/* Dark mode CSS variables */
+[data-theme="dark"] {
+    --bg-color: #1a1a1a;
+    --card-bg: #2d2d2d;
+    /* ... */
+}
 /* ... rest of CSS ... */
 """
 ```
 
 To add a new style:
-1. Find the `CSS` constant (~line 880)
-2. Add your CSS rules
+1. Find the `CSS` constant (~line 950)
+2. Add your CSS rules (include both light and dark mode variants)
 3. Test with a sample session
+
+### Adding a New Output Format
+
+The tool supports HTML (default) and Markdown. To add another format:
+
+**Step 1:** Create a generator function:
+```python
+def generate_my_format(json_path, output_path, github_repo=None):
+    """Generate output in MyFormat from session file."""
+    data = parse_session_file(json_path)
+    # Convert data to your format
+    with open(output_path, 'w') as f:
+        f.write(formatted_content)
+```
+
+**Step 2:** Add to CLI options:
+```python
+@click.option("--format", type=click.Choice(["html", "markdown", "myformat"]))
+def json_cmd(format_type, ...):
+    if format_type == "myformat":
+        generate_my_format(...)
+```
+
+**Step 3:** Add rendering function for messages:
+```python
+def render_message_to_myformat(log_type, message_json, timestamp):
+    """Render a single message to MyFormat."""
+    # Return formatted string
+```
 
 ### Modifying Templates
 

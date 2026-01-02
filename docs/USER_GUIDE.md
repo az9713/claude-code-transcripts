@@ -12,10 +12,12 @@ A comprehensive guide for using claude-code-transcripts. This guide is written f
 4. [Understanding the Output](#understanding-the-output)
 5. [Commands Reference](#commands-reference)
 6. [Options Reference](#options-reference)
-7. [Sharing Transcripts](#sharing-transcripts)
-8. [Working with Archives](#working-with-archives)
-9. [Tips and Tricks](#tips-and-tricks)
-10. [Glossary](#glossary)
+7. [Output Formats](#output-formats)
+8. [Customization](#customization)
+9. [Sharing Transcripts](#sharing-transcripts)
+10. [Working with Archives](#working-with-archives)
+11. [Tips and Tricks](#tips-and-tricks)
+12. [Glossary](#glossary)
 
 ---
 
@@ -42,10 +44,19 @@ When you use Claude Code (the AI coding assistant), your conversations are saved
 
 ### What You Can Do
 
+**Core capabilities:**
 - **View any Claude Code session** as a readable webpage
 - **Share transcripts** with others via GitHub Gist
 - **Create archives** of all your Claude Code sessions
 - **Import web sessions** from the Claude API
+
+**Enhanced capabilities (new):**
+- **Toggle dark mode** for comfortable viewing in any lighting
+- **Syntax highlighting** for code blocks using Highlight.js
+- **Export to Markdown** for documentation or GitHub repos
+- **Filter sessions** by date, project name, or file size
+- **Customize styling** with your own CSS or templates
+- **Faster batch processing** with parallel conversion
 
 ---
 
@@ -484,6 +495,118 @@ Suppress output messages.
 claude-code-transcripts all --quiet
 ```
 
+#### `--since DATE`
+
+Only include sessions created after this date.
+
+```bash
+claude-code-transcripts all --since 2024-01-01
+```
+
+**Format:** `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SS`
+
+#### `--until DATE`
+
+Only include sessions created before this date.
+
+```bash
+claude-code-transcripts all --until 2024-12-31
+```
+
+#### `--project NAME`
+
+Only include sessions from projects containing this name.
+
+```bash
+claude-code-transcripts all --project my-app
+```
+
+#### `--min-size KB`
+
+Only include sessions larger than this size in kilobytes.
+
+```bash
+claude-code-transcripts all --min-size 50
+```
+
+---
+
+## Output Formats
+
+### HTML (Default)
+
+The default format creates paginated HTML files with:
+
+- **Syntax highlighting** for code using Highlight.js
+- **Dark mode toggle** in the header (saved to browser localStorage)
+- **Collapsible sections** for long content
+- **Mobile-friendly** responsive design
+
+### Markdown
+
+Export to a single Markdown file for documentation:
+
+```bash
+claude-code-transcripts json session.jsonl --format markdown
+claude-code-transcripts local --format markdown
+```
+
+The Markdown output includes:
+- User and assistant messages with clear headers
+- Tool calls formatted as code blocks
+- Code snippets preserved with syntax highlighting hints
+
+**When to use Markdown:**
+- Including transcripts in GitHub repos
+- Importing into documentation systems
+- Plain text archives
+
+---
+
+## Customization
+
+### Dark Mode
+
+Every generated HTML page includes a dark mode toggle in the header. Click the moon/sun icon to switch themes. Your preference is automatically saved.
+
+### Custom CSS
+
+Append your own CSS to customize the appearance:
+
+```bash
+claude-code-transcripts json session.jsonl --css-file ./my-styles.css
+```
+
+**Example custom.css:**
+```css
+/* Change user message colors */
+.message.user {
+    background: #e0f7fa;
+    border-left-color: #00acc1;
+}
+
+/* Larger code font */
+pre code {
+    font-size: 16px;
+}
+```
+
+### Custom Templates
+
+Override the Jinja2 templates for complete control:
+
+```bash
+claude-code-transcripts json session.jsonl --template-dir ./my-templates
+```
+
+Your template directory should contain any of these files to override:
+- `base.html` - Base layout with CSS/JS
+- `page.html` - Transcript page layout
+- `index.html` - Session index page
+- `macros.html` - Reusable components
+
+Templates not in your directory fall back to defaults.
+
 ---
 
 ## Sharing Transcripts
@@ -591,6 +714,166 @@ The `all` command recreates everything from scratch. Run it periodically to incl
 # This overwrites the existing archive with fresh content
 claude-code-transcripts all -o ./claude-archive
 ```
+
+---
+
+## Enhanced Features Reference
+
+This section provides detailed documentation for features added beyond the original tool.
+
+### Dark Mode
+
+The dark mode feature provides comfortable viewing in low-light environments.
+
+**How to use:**
+1. Look for the moon icon (🌙) in the top-right corner of any transcript page
+2. Click to switch to dark mode (icon changes to sun ☀️)
+3. Click again to return to light mode
+
+**How it works:**
+- Your preference is saved to browser localStorage
+- If no preference is set, it respects your system's dark mode setting
+- Works on all pages: index, transcript pages, and archive pages
+
+**CSS variables affected:**
+- Background colors become darker (#1a1a1a base)
+- Text becomes light (#e0e0e0)
+- Code blocks use dark theme
+- All tool displays adapt to dark theme
+
+### Syntax Highlighting
+
+Code blocks in transcripts are automatically syntax-highlighted using Highlight.js.
+
+**Supported languages:** JavaScript, Python, TypeScript, Bash, JSON, HTML, CSS, and 180+ more.
+
+**How it works:**
+- Highlight.js is loaded from CDN (requires internet connection)
+- Language is auto-detected from code content
+- Applies to code in assistant responses and tool outputs
+
+### New Tool Renderers
+
+Seven additional Claude Code tools are now rendered with dedicated displays:
+
+| Tool | Icon | What it shows |
+|------|------|---------------|
+| **Skill** | 🎯 | Skill name and optional arguments |
+| **WebFetch** | 🌐 | Clickable URL and the prompt used |
+| **WebSearch** | 🔍 | The search query |
+| **Task** | 🤖 | Subagent type, description, and prompt |
+| **Read** | 📄 | File path with filename extracted |
+| **Glob** | 📁 | Glob pattern and search path |
+| **Grep** | 🔎 | Regex pattern, path, and output mode |
+
+These complement the original renderers for Write (📝), Edit (✏️), Bash ($), and TodoWrite (☰).
+
+### Markdown Export
+
+Export transcripts as Markdown files instead of HTML.
+
+**Usage:**
+```bash
+claude-code-transcripts json session.jsonl --format markdown
+claude-code-transcripts local --format markdown
+```
+
+**Output format:**
+- Single `.md` file containing the full transcript
+- User/Assistant messages with clear headers
+- Tool calls formatted as code blocks
+- Suitable for GitHub repos, documentation, or plain-text archives
+
+### Session Filtering
+
+Filter which sessions are included in batch conversion.
+
+**Date filtering:**
+```bash
+# Sessions after January 1, 2024
+claude-code-transcripts all --since 2024-01-01
+
+# Sessions before December 31, 2024
+claude-code-transcripts all --until 2024-12-31
+
+# Sessions in a specific range
+claude-code-transcripts all --since 2024-01-01 --until 2024-01-31
+```
+
+**Project filtering:**
+```bash
+# Only projects containing "myapp" in the name
+claude-code-transcripts all --project myapp
+```
+
+**Size filtering:**
+```bash
+# Only sessions larger than 50 KB
+claude-code-transcripts all --min-size 50
+```
+
+**Combining filters:**
+```bash
+# Large sessions from a specific project in the last month
+claude-code-transcripts all --project myapp --min-size 100 --since 2024-12-01
+```
+
+### Custom CSS
+
+Append your own CSS to customize the appearance.
+
+**Usage:**
+```bash
+claude-code-transcripts json session.jsonl --css-file ./my-styles.css
+```
+
+**Example custom.css:**
+```css
+/* Custom user message colors */
+.message.user {
+    background: #e0f7fa;
+    border-left-color: #00acc1;
+}
+
+/* Larger fonts for accessibility */
+body {
+    font-size: 18px;
+}
+
+/* Custom dark mode overrides */
+[data-theme="dark"] .message.user {
+    background: #004d40;
+}
+```
+
+Your CSS is appended after the default styles, so your rules take precedence.
+
+### Custom Templates
+
+Override the Jinja2 templates for complete control over HTML structure.
+
+**Usage:**
+```bash
+claude-code-transcripts json session.jsonl --template-dir ./my-templates
+```
+
+**Template files you can override:**
+- `base.html` - Base layout with CSS/JS injection
+- `page.html` - Transcript page layout
+- `index.html` - Session index page with timeline
+- `macros.html` - Reusable rendering components
+
+Templates not in your directory automatically fall back to defaults.
+
+### Parallel Processing
+
+Batch conversion uses parallel processing for faster results.
+
+**How it works:**
+- Uses Python's ThreadPoolExecutor with 4 worker threads
+- Each session is converted independently
+- Progress tracking is thread-safe
+- Significantly faster for large archives (100+ sessions)
 
 ---
 

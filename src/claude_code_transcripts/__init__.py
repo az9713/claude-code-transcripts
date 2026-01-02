@@ -9,25 +9,69 @@ import shutil
 import subprocess
 import tempfile
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
+from typing import Optional, List, Dict, Any, Callable, Tuple, Union
+import threading
 
 import click
 from click_default_group import DefaultGroup
 import httpx
-from jinja2 import Environment, PackageLoader
+from jinja2 import Environment, PackageLoader, FileSystemLoader, ChoiceLoader
 import markdown
 import questionary
 
-# Set up Jinja2 environment
+# Set up Jinja2 environment (default loader)
+_default_loader = PackageLoader("claude_code_transcripts", "templates")
 _jinja_env = Environment(
-    loader=PackageLoader("claude_code_transcripts", "templates"),
+    loader=_default_loader,
     autoescape=True,
 )
 
 # Load macros template and expose macros
 _macros_template = _jinja_env.get_template("macros.html")
 _macros = _macros_template.module
+
+# Custom template directory (set via set_custom_template_dir)
+_custom_template_dir = None
+# Custom CSS content (set via set_custom_css)
+_custom_css = None
+
+
+def set_custom_template_dir(template_dir):
+    """Set a custom template directory. Templates in this directory override defaults."""
+    global _jinja_env, _macros_template, _macros, _custom_template_dir
+    _custom_template_dir = template_dir
+    if template_dir:
+        # Use ChoiceLoader: first try custom dir, then fall back to package templates
+        custom_loader = FileSystemLoader(template_dir)
+        _jinja_env = Environment(
+            loader=ChoiceLoader([custom_loader, _default_loader]),
+            autoescape=True,
+        )
+        _macros_template = _jinja_env.get_template("macros.html")
+        _macros = _macros_template.module
+
+
+def set_custom_css(css_content):
+    """Set custom CSS content to append to the default CSS."""
+    global _custom_css
+    _custom_css = css_content
+
+
+def get_custom_css():
+    """Get custom CSS content if set."""
+    return _custom_css
+
+
+def get_combined_css():
+    """Get default CSS combined with any custom CSS."""
+    css = CSS
+    custom = get_custom_css()
+    if custom:
+        css = css + "\n/* Custom CSS */\n" + custom
+    return css
 
 
 def get_template(name):
@@ -242,7 +286,7 @@ def get_project_display_name(folder_name):
     return folder_name
 
 
-def find_all_sessions(folder, include_agents=False):
+def find_all_sessions(folder: Union[str, Path], include_agents: bool = False) -> List[Dict[str, Any]]:
     """Find all sessions in a Claude projects folder, grouped by project.
 
     Returns a list of project dicts, each containing:
@@ -304,8 +348,13 @@ def find_all_sessions(folder, include_agents=False):
 
 
 def generate_batch_html(
-    source_folder, output_dir, include_agents=False, progress_callback=None
-):
+    source_folder: Union[str, Path],
+    output_dir: Union[str, Path],
+    include_agents: bool = False,
+    progress_callback: Optional[Callable[[str, str, int, int], None]] = None,
+    projects: Optional[List[Dict[str, Any]]] = None,
+    max_workers: int = 4
+) -> Dict[str, Any]:
     """Generate HTML archive for all sessions in a Claude projects folder.
 
     Creates:
@@ -319,6 +368,9 @@ def generate_batch_html(
         include_agents: Whether to include agent-* session files
         progress_callback: Optional callback(project_name, session_name, current, total)
             called after each session is processed
+        projects: Optional pre-filtered list of project dicts. If provided, skips
+            find_all_sessions and uses this list directly.
+        max_workers: Maximum number of parallel workers for session conversion (default: 4)
 
     Returns statistics dict with total_projects, total_sessions, failed_sessions, output_dir.
     """
@@ -326,47 +378,70 @@ def generate_batch_html(
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # Find all sessions
-    projects = find_all_sessions(source_folder, include_agents=include_agents)
+    # Find all sessions (or use pre-filtered projects)
+    if projects is None:
+        projects = find_all_sessions(source_folder, include_agents=include_agents)
 
     # Calculate total for progress tracking
     total_session_count = sum(len(p["sessions"]) for p in projects)
     processed_count = 0
     successful_sessions = 0
     failed_sessions = []
+    progress_lock = threading.Lock()
 
-    # Process each project
+    def process_session(project_name, session, project_dir):
+        """Process a single session (for parallel execution)."""
+        session_name = session["path"].stem
+        session_dir = project_dir / session_name
+        try:
+            generate_html(session["path"], session_dir)
+            return {"success": True, "project": project_name, "session": session_name}
+        except Exception as e:
+            return {"success": False, "project": project_name, "session": session_name, "error": str(e)}
+
+    # Create project directories first (not parallel - quick operation)
     for project in projects:
         project_dir = output_dir / project["name"]
         project_dir.mkdir(exist_ok=True)
 
-        # Process each session
+    # Build list of all tasks
+    tasks = []
+    for project in projects:
+        project_dir = output_dir / project["name"]
         for session in project["sessions"]:
-            session_name = session["path"].stem
-            session_dir = project_dir / session_name
+            tasks.append((project["name"], session, project_dir))
 
-            # Generate transcript HTML with error handling
-            try:
-                generate_html(session["path"], session_dir)
-                successful_sessions += 1
-            except Exception as e:
-                failed_sessions.append(
-                    {
-                        "project": project["name"],
-                        "session": session_name,
-                        "error": str(e),
-                    }
-                )
+    # Process sessions in parallel
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        # Submit all tasks
+        futures = {
+            executor.submit(process_session, project_name, session, project_dir): (project_name, session)
+            for project_name, session, project_dir in tasks
+        }
 
-            processed_count += 1
+        # Collect results as they complete
+        for future in as_completed(futures):
+            result = future.result()
+            with progress_lock:
+                processed_count += 1
+                if result["success"]:
+                    successful_sessions += 1
+                else:
+                    failed_sessions.append({
+                        "project": result["project"],
+                        "session": result["session"],
+                        "error": result["error"],
+                    })
 
-            # Call progress callback if provided
-            if progress_callback:
-                progress_callback(
-                    project["name"], session_name, processed_count, total_session_count
-                )
+                # Call progress callback if provided
+                if progress_callback:
+                    progress_callback(
+                        result["project"], result["session"], processed_count, total_session_count
+                    )
 
-        # Generate project index
+    # Generate project indexes (after all sessions are done)
+    for project in projects:
+        project_dir = output_dir / project["name"]
         _generate_project_index(project, project_dir)
 
     # Generate master index
@@ -401,7 +476,7 @@ def _generate_project_index(project, output_dir):
         project_name=project["name"],
         sessions=sessions_data,
         session_count=len(sessions_data),
-        css=CSS,
+        css=get_combined_css(),
         js=JS,
     )
 
@@ -440,7 +515,7 @@ def _generate_master_index(projects, output_dir):
         projects=projects_data,
         total_projects=len(projects),
         total_sessions=total_sessions,
-        css=CSS,
+        css=get_combined_css(),
         js=JS,
     )
 
@@ -448,7 +523,7 @@ def _generate_master_index(projects, output_dir):
     output_path.write_text(html_content, encoding="utf-8")
 
 
-def parse_session_file(filepath):
+def parse_session_file(filepath: Union[str, Path]) -> Dict[str, Any]:
     """Parse a session file and return normalized data.
 
     Supports both JSON and JSONL formats.
@@ -674,7 +749,57 @@ def render_bash_tool(tool_input, tool_id):
     return _macros.bash_tool(command, description, tool_id)
 
 
-def render_content_block(block):
+def render_skill_tool(tool_input, tool_id):
+    """Render Skill tool calls."""
+    skill_name = tool_input.get("skill", "Unknown skill")
+    args = tool_input.get("args", "")
+    return _macros.skill_tool(skill_name, args, tool_id)
+
+
+def render_web_fetch_tool(tool_input, tool_id):
+    """Render WebFetch tool calls."""
+    url = tool_input.get("url", "")
+    prompt = tool_input.get("prompt", "")
+    return _macros.web_fetch_tool(url, prompt, tool_id)
+
+
+def render_web_search_tool(tool_input, tool_id):
+    """Render WebSearch tool calls."""
+    query = tool_input.get("query", "")
+    return _macros.web_search_tool(query, tool_id)
+
+
+def render_task_tool(tool_input, tool_id):
+    """Render Task tool calls."""
+    description = tool_input.get("description", "")
+    subagent_type = tool_input.get("subagent_type", "")
+    prompt = tool_input.get("prompt", "")
+    return _macros.task_tool(description, subagent_type, prompt, tool_id)
+
+
+def render_read_tool(tool_input, tool_id):
+    """Render Read tool calls."""
+    file_path = tool_input.get("file_path", "")
+    return _macros.read_tool(file_path, tool_id)
+
+
+def render_glob_tool(tool_input, tool_id):
+    """Render Glob tool calls."""
+    pattern = tool_input.get("pattern", "")
+    path = tool_input.get("path", "")
+    return _macros.glob_tool(pattern, path, tool_id)
+
+
+def render_grep_tool(tool_input, tool_id):
+    """Render Grep tool calls."""
+    pattern = tool_input.get("pattern", "")
+    path = tool_input.get("path", "")
+    output_mode = tool_input.get("output_mode", "")
+    return _macros.grep_tool(pattern, path, output_mode, tool_id)
+
+
+def render_content_block(block: Union[Dict[str, Any], str]) -> str:
+    """Render a content block to HTML."""
     if not isinstance(block, dict):
         return f"<p>{html.escape(str(block))}</p>"
     block_type = block.get("type", "")
@@ -701,6 +826,20 @@ def render_content_block(block):
             return render_edit_tool(tool_input, tool_id)
         if tool_name == "Bash":
             return render_bash_tool(tool_input, tool_id)
+        if tool_name == "Skill":
+            return render_skill_tool(tool_input, tool_id)
+        if tool_name == "WebFetch":
+            return render_web_fetch_tool(tool_input, tool_id)
+        if tool_name == "WebSearch":
+            return render_web_search_tool(tool_input, tool_id)
+        if tool_name == "Task":
+            return render_task_tool(tool_input, tool_id)
+        if tool_name == "Read":
+            return render_read_tool(tool_input, tool_id)
+        if tool_name == "Glob":
+            return render_glob_tool(tool_input, tool_id)
+        if tool_name == "Grep":
+            return render_grep_tool(tool_input, tool_id)
         description = tool_input.get("description", "")
         display_input = {k: v for k, v in tool_input.items() if k != "description"}
         input_json = json.dumps(display_input, indent=2, ensure_ascii=False)
@@ -852,7 +991,8 @@ def is_tool_result_message(message_data):
     )
 
 
-def render_message(log_type, message_json, timestamp):
+def render_message(log_type: str, message_json: str, timestamp: str) -> str:
+    """Render a message to HTML."""
     if not message_json:
         return ""
     try:
@@ -879,6 +1019,24 @@ def render_message(log_type, message_json, timestamp):
 
 CSS = """
 :root { --bg-color: #f5f5f5; --card-bg: #ffffff; --user-bg: #e3f2fd; --user-border: #1976d2; --assistant-bg: #f5f5f5; --assistant-border: #9e9e9e; --thinking-bg: #fff8e1; --thinking-border: #ffc107; --thinking-text: #666; --tool-bg: #f3e5f5; --tool-border: #9c27b0; --tool-result-bg: #e8f5e9; --tool-error-bg: #ffebee; --text-color: #212121; --text-muted: #757575; --code-bg: #263238; --code-text: #aed581; }
+[data-theme="dark"] { --bg-color: #1a1a1a; --card-bg: #2d2d2d; --user-bg: #1e3a5f; --user-border: #64b5f6; --assistant-bg: #2d2d2d; --assistant-border: #757575; --thinking-bg: #3d3520; --thinking-border: #ffc107; --thinking-text: #ccc; --tool-bg: #3d2d4d; --tool-border: #ce93d8; --tool-result-bg: #1e3d2d; --tool-error-bg: #3d1e1e; --text-color: #e0e0e0; --text-muted: #9e9e9e; --code-bg: #1a1a1a; --code-text: #aed581; }
+[data-theme="dark"] .message.tool-reply { background: #3d3520; }
+[data-theme="dark"] .tool-reply .tool-result .truncatable.truncated::after { background: linear-gradient(to bottom, transparent, #3d3520); }
+[data-theme="dark"] .write-tool { background: linear-gradient(135deg, #1e3a5f 0%, #1e3d2d 100%); border-color: #4caf50; }
+[data-theme="dark"] .edit-tool { background: linear-gradient(135deg, #3d3520 0%, #3d2d4d 100%); border-color: #ff9800; }
+[data-theme="dark"] .todo-list { background: linear-gradient(135deg, #1e3d2d 0%, #2d3d2d 100%); border-color: #81c784; }
+[data-theme="dark"] .edit-old { background: #3d1e1e; }
+[data-theme="dark"] .edit-old .edit-label { background: #5d2d2d; color: #ff8a80; }
+[data-theme="dark"] .edit-old .edit-content { color: #ff8a80; }
+[data-theme="dark"] .edit-new { background: #1e3d2d; }
+[data-theme="dark"] .edit-new .edit-label { background: #2d5d2d; color: #a5d6a7; }
+[data-theme="dark"] .edit-new .edit-content { color: #a5d6a7; }
+[data-theme="dark"] .commit-card, [data-theme="dark"] .index-commit { background: #3d3520; }
+[data-theme="dark"] .index-item-commit { background: #3d3520; }
+[data-theme="dark"] code { background: rgba(255,255,255,0.1); }
+#theme-toggle { background: none; border: 1px solid var(--assistant-border); border-radius: 6px; padding: 6px 10px; cursor: pointer; font-size: 1rem; color: var(--text-color); }
+#theme-toggle:hover { background: rgba(0,0,0,0.1); }
+[data-theme="dark"] #theme-toggle:hover { background: rgba(255,255,255,0.1); }
 * { box-sizing: border-box; }
 body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: var(--bg-color); color: var(--text-color); margin: 0; padding: 16px; line-height: 1.6; }
 .container { max-width: 800px; margin: 0 auto; }
@@ -1017,6 +1175,29 @@ details.continuation[open] summary { border-radius: 12px 12px 0 0; margin-bottom
 """
 
 JS = """
+(function() {
+    var savedTheme = localStorage.getItem('theme');
+    if (savedTheme) { document.documentElement.setAttribute('data-theme', savedTheme); }
+    else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) { document.documentElement.setAttribute('data-theme', 'dark'); }
+})();
+document.addEventListener('DOMContentLoaded', function() {
+    var toggle = document.getElementById('theme-toggle');
+    if (toggle) {
+        function updateIcon() {
+            var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+            toggle.textContent = isDark ? '☀️' : '🌙';
+            toggle.title = isDark ? 'Switch to light mode' : 'Switch to dark mode';
+        }
+        updateIcon();
+        toggle.addEventListener('click', function() {
+            var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+            var newTheme = isDark ? 'light' : 'dark';
+            document.documentElement.setAttribute('data-theme', newTheme);
+            localStorage.setItem('theme', newTheme);
+            updateIcon();
+        });
+    }
+});
 document.querySelectorAll('time[data-timestamp]').forEach(function(el) {
     const timestamp = el.getAttribute('data-timestamp');
     const date = new Date(timestamp);
@@ -1045,6 +1226,11 @@ document.querySelectorAll('.truncatable').forEach(function(wrapper) {
         });
     }
 });
+if (typeof hljs !== 'undefined') {
+    document.querySelectorAll('pre code:not(.json)').forEach(function(block) {
+        hljs.highlightElement(block);
+    });
+}
 """
 
 # JavaScript to fix relative URLs when served via gisthost.github.io or gistpreview.github.io
@@ -1201,7 +1387,8 @@ def generate_index_pagination_html(total_pages):
     return _macros.index_pagination(total_pages)
 
 
-def generate_html(json_path, output_dir, github_repo=None):
+def generate_html(json_path: Union[str, Path], output_dir: Union[str, Path], github_repo: Optional[str] = None) -> None:
+    """Generate HTML transcript from a Claude Code session file."""
     output_dir = Path(output_dir)
     output_dir.mkdir(exist_ok=True)
 
@@ -1278,7 +1465,7 @@ def generate_html(json_path, output_dir, github_repo=None):
         pagination_html = generate_pagination_html(page_num, total_pages)
         page_template = get_template("page.html")
         page_content = page_template.render(
-            css=CSS,
+            css=get_combined_css(),
             js=JS,
             page_num=page_num,
             total_pages=total_pages,
@@ -1359,7 +1546,7 @@ def generate_html(json_path, output_dir, github_repo=None):
     index_pagination = generate_index_pagination_html(total_pages)
     index_template = get_template("index.html")
     index_content = index_template.render(
-        css=CSS,
+        css=get_combined_css(),
         js=JS,
         pagination_html=index_pagination,
         prompt_num=prompt_num,
@@ -1374,6 +1561,158 @@ def generate_html(json_path, output_dir, github_repo=None):
     print(
         f"Generated {index_path.resolve()} ({total_convs} prompts, {total_pages} pages)"
     )
+
+
+def render_message_to_markdown(log_type, message_json, timestamp):
+    """Render a single message to Markdown format."""
+    lines = []
+    message = json.loads(message_json)
+    role = message.get("role", log_type)
+
+    if role == "user":
+        content = message.get("content", "")
+        if isinstance(content, str):
+            lines.append(f"## User\n\n{content}\n")
+        elif isinstance(content, list):
+            text_parts = []
+            for block in content:
+                if isinstance(block, dict):
+                    if block.get("type") == "text":
+                        text_parts.append(block.get("text", ""))
+                    elif block.get("type") == "image":
+                        text_parts.append("[Image]")
+                elif isinstance(block, str):
+                    text_parts.append(block)
+            if text_parts:
+                lines.append(f"## User\n\n{''.join(text_parts)}\n")
+    elif role == "assistant":
+        content = message.get("content", [])
+        if isinstance(content, str):
+            lines.append(f"## Assistant\n\n{content}\n")
+        elif isinstance(content, list):
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                block_type = block.get("type", "")
+                if block_type == "text":
+                    text = block.get("text", "")
+                    if text.strip():
+                        lines.append(f"## Assistant\n\n{text}\n")
+                elif block_type == "thinking":
+                    thinking = block.get("thinking", "")
+                    if thinking.strip():
+                        lines.append(f"<details>\n<summary>Thinking</summary>\n\n{thinking}\n\n</details>\n")
+                elif block_type == "tool_use":
+                    tool_name = block.get("name", "Unknown")
+                    tool_input = block.get("input", {})
+                    tool_id = block.get("id", "")
+                    if tool_name == "Bash":
+                        cmd = tool_input.get("command", "")
+                        desc = tool_input.get("description", "")
+                        lines.append(f"### Tool: Bash\n")
+                        if desc:
+                            lines.append(f"*{desc}*\n")
+                        lines.append(f"```bash\n{cmd}\n```\n")
+                    elif tool_name == "Write":
+                        path = tool_input.get("file_path", "")
+                        content_text = tool_input.get("content", "")
+                        lines.append(f"### Tool: Write `{path}`\n")
+                        lines.append(f"```\n{content_text}\n```\n")
+                    elif tool_name == "Edit":
+                        path = tool_input.get("file_path", "")
+                        old = tool_input.get("old_string", "")
+                        new = tool_input.get("new_string", "")
+                        lines.append(f"### Tool: Edit `{path}`\n")
+                        lines.append(f"```diff\n- {old}\n+ {new}\n```\n")
+                    elif tool_name == "Read":
+                        path = tool_input.get("file_path", "")
+                        lines.append(f"### Tool: Read `{path}`\n")
+                    elif tool_name == "Glob":
+                        pattern = tool_input.get("pattern", "")
+                        path = tool_input.get("path", "")
+                        lines.append(f"### Tool: Glob `{pattern}`" + (f" in `{path}`" if path else "") + "\n")
+                    elif tool_name == "Grep":
+                        pattern = tool_input.get("pattern", "")
+                        path = tool_input.get("path", "")
+                        lines.append(f"### Tool: Grep `{pattern}`" + (f" in `{path}`" if path else "") + "\n")
+                    elif tool_name == "WebFetch":
+                        url = tool_input.get("url", "")
+                        lines.append(f"### Tool: WebFetch [{url}]({url})\n")
+                    elif tool_name == "WebSearch":
+                        query = tool_input.get("query", "")
+                        lines.append(f"### Tool: WebSearch `{query}`\n")
+                    elif tool_name == "Task":
+                        desc = tool_input.get("description", "")
+                        subagent = tool_input.get("subagent_type", "")
+                        lines.append(f"### Tool: Task ({subagent})\n*{desc}*\n")
+                    elif tool_name == "Skill":
+                        skill = tool_input.get("skill", "")
+                        lines.append(f"### Tool: Skill `{skill}`\n")
+                    elif tool_name == "TodoWrite":
+                        todos = tool_input.get("todos", [])
+                        lines.append(f"### Tool: TodoWrite\n")
+                        for todo in todos:
+                            status = todo.get("status", "pending")
+                            content_text = todo.get("content", "")
+                            icon = {"completed": "✓", "in_progress": "→", "pending": "○"}.get(status, "○")
+                            lines.append(f"- {icon} {content_text}\n")
+                    else:
+                        # Generic tool
+                        lines.append(f"### Tool: {tool_name}\n")
+                        lines.append(f"```json\n{json.dumps(tool_input, indent=2)}\n```\n")
+                elif block_type == "tool_result":
+                    tool_use_id = block.get("tool_use_id", "")
+                    result_content = block.get("content", "")
+                    is_error = block.get("is_error", False)
+                    if isinstance(result_content, str) and result_content.strip():
+                        # Truncate long results
+                        if len(result_content) > 1000:
+                            result_content = result_content[:997] + "..."
+                        prefix = "**Error:**\n" if is_error else ""
+                        lines.append(f"<details>\n<summary>Tool Result</summary>\n\n{prefix}```\n{result_content}\n```\n\n</details>\n")
+
+    return "\n".join(lines)
+
+
+def generate_markdown(json_path: Union[str, Path], output_path: Union[str, Path], github_repo: Optional[str] = None) -> None:
+    """Generate a single Markdown file from a Claude Code session.
+
+    Args:
+        json_path: Path to the JSON/JSONL session file
+        output_path: Path to the output .md file
+        github_repo: Optional GitHub repo (owner/name) for commit links
+    """
+    output_path = Path(output_path)
+    output_path.parent.mkdir(exist_ok=True)
+
+    # Load session file
+    data = parse_session_file(json_path)
+    loglines = data.get("loglines", [])
+
+    # Auto-detect GitHub repo if not provided
+    if github_repo is None:
+        github_repo = detect_github_repo(loglines)
+
+    # Build markdown content
+    md_lines = ["# Claude Code Transcript\n\n"]
+    md_lines.append(f"Generated from: `{Path(json_path).name}`\n\n")
+    md_lines.append("---\n\n")
+
+    for entry in loglines:
+        log_type = entry.get("type")
+        timestamp = entry.get("timestamp", "")
+        message_data = entry.get("message", {})
+        if not message_data:
+            continue
+        message_json = json.dumps(message_data)
+        rendered = render_message_to_markdown(log_type, message_json, timestamp)
+        if rendered.strip():
+            md_lines.append(rendered)
+            md_lines.append("\n---\n\n")
+
+    # Write markdown file
+    output_path.write_text("".join(md_lines), encoding="utf-8")
+    print(f"Generated {output_path.resolve()}")
 
 
 @click.group(cls=DefaultGroup, default="local", default_if_no_args=True)
@@ -1422,8 +1761,32 @@ def cli():
     default=10,
     help="Maximum number of sessions to show (default: 10)",
 )
-def local_cmd(output, output_auto, repo, gist, include_json, open_browser, limit):
-    """Select and convert a local Claude Code session to HTML."""
+@click.option(
+    "--format",
+    "format_type",
+    type=click.Choice(["html", "markdown"]),
+    default="html",
+    help="Output format: html (default) or markdown.",
+)
+@click.option(
+    "--css-file",
+    type=click.Path(exists=True),
+    help="Path to custom CSS file to append to default styles.",
+)
+@click.option(
+    "--template-dir",
+    type=click.Path(exists=True),
+    help="Path to directory with custom Jinja2 templates (override defaults).",
+)
+def local_cmd(output, output_auto, repo, gist, include_json, open_browser, limit, format_type, css_file, template_dir):
+    """Select and convert a local Claude Code session to HTML or Markdown."""
+    # Apply custom CSS and templates if provided
+    if css_file:
+        custom_css = Path(css_file).read_text(encoding="utf-8")
+        set_custom_css(custom_css)
+    if template_dir:
+        set_custom_template_dir(template_dir)
+
     projects_folder = Path.home() / ".claude" / "projects"
 
     if not projects_folder.exists():
@@ -1473,31 +1836,38 @@ def local_cmd(output, output_auto, repo, gist, include_json, open_browser, limit
         output = Path(tempfile.gettempdir()) / f"claude-session-{session_file.stem}"
 
     output = Path(output)
-    generate_html(session_file, output, github_repo=repo)
 
-    # Show output directory
-    click.echo(f"Output: {output.resolve()}")
+    if format_type == "markdown":
+        # For markdown, output is a single .md file
+        md_output = output.with_suffix(".md") if not str(output).endswith(".md") else output
+        generate_markdown(session_file, md_output, github_repo=repo)
+        click.echo(f"Output: {md_output.resolve()}")
+        if gist:
+            click.echo("Note: --gist is not supported for markdown format.")
+    else:
+        generate_html(session_file, output, github_repo=repo)
+        click.echo(f"Output: {output.resolve()}")
 
-    # Copy JSONL file to output directory if requested
-    if include_json:
-        output.mkdir(exist_ok=True)
-        json_dest = output / session_file.name
-        shutil.copy(session_file, json_dest)
-        json_size_kb = json_dest.stat().st_size / 1024
-        click.echo(f"JSONL: {json_dest} ({json_size_kb:.1f} KB)")
+        # Copy JSONL file to output directory if requested
+        if include_json:
+            output.mkdir(exist_ok=True)
+            json_dest = output / session_file.name
+            shutil.copy(session_file, json_dest)
+            json_size_kb = json_dest.stat().st_size / 1024
+            click.echo(f"JSONL: {json_dest} ({json_size_kb:.1f} KB)")
 
-    if gist:
-        # Inject gist preview JS and create gist
-        inject_gist_preview_js(output)
-        click.echo("Creating GitHub gist...")
-        gist_id, gist_url = create_gist(output)
-        preview_url = f"https://gisthost.github.io/?{gist_id}/index.html"
-        click.echo(f"Gist: {gist_url}")
-        click.echo(f"Preview: {preview_url}")
+        if gist:
+            # Inject gist preview JS and create gist
+            inject_gist_preview_js(output)
+            click.echo("Creating GitHub gist...")
+            gist_id, gist_url = create_gist(output)
+            preview_url = f"https://gisthost.github.io/?{gist_id}/index.html"
+            click.echo(f"Gist: {gist_url}")
+            click.echo(f"Preview: {preview_url}")
 
-    if open_browser or auto_open:
-        index_url = (output / "index.html").resolve().as_uri()
-        webbrowser.open(index_url)
+        if open_browser or auto_open:
+            index_url = (output / "index.html").resolve().as_uri()
+            webbrowser.open(index_url)
 
 
 def is_url(path):
@@ -1574,8 +1944,32 @@ def fetch_url_to_tempfile(url):
     is_flag=True,
     help="Open the generated index.html in your default browser (default if no -o specified).",
 )
-def json_cmd(json_file, output, output_auto, repo, gist, include_json, open_browser):
-    """Convert a Claude Code session JSON/JSONL file or URL to HTML."""
+@click.option(
+    "--format",
+    "format_type",
+    type=click.Choice(["html", "markdown"]),
+    default="html",
+    help="Output format: html (default) or markdown.",
+)
+@click.option(
+    "--css-file",
+    type=click.Path(exists=True),
+    help="Path to custom CSS file to append to default styles.",
+)
+@click.option(
+    "--template-dir",
+    type=click.Path(exists=True),
+    help="Path to directory with custom Jinja2 templates (override defaults).",
+)
+def json_cmd(json_file, output, output_auto, repo, gist, include_json, open_browser, format_type, css_file, template_dir):
+    """Convert a Claude Code session JSON/JSONL file or URL to HTML or Markdown."""
+    # Apply custom CSS and templates if provided
+    if css_file:
+        custom_css = Path(css_file).read_text(encoding="utf-8")
+        set_custom_css(custom_css)
+    if template_dir:
+        set_custom_template_dir(template_dir)
+
     # Handle URL input
     if is_url(json_file):
         click.echo(f"Fetching {json_file}...")
@@ -1604,31 +1998,38 @@ def json_cmd(json_file, output, output_auto, repo, gist, include_json, open_brow
         )
 
     output = Path(output)
-    generate_html(json_file_path, output, github_repo=repo)
 
-    # Show output directory
-    click.echo(f"Output: {output.resolve()}")
+    if format_type == "markdown":
+        # For markdown, output is a single .md file
+        md_output = output.with_suffix(".md") if not str(output).endswith(".md") else output
+        generate_markdown(json_file_path, md_output, github_repo=repo)
+        click.echo(f"Output: {md_output.resolve()}")
+        if gist:
+            click.echo("Note: --gist is not supported for markdown format.")
+    else:
+        generate_html(json_file_path, output, github_repo=repo)
+        click.echo(f"Output: {output.resolve()}")
 
-    # Copy JSON file to output directory if requested
-    if include_json:
-        output.mkdir(exist_ok=True)
-        json_dest = output / json_file_path.name
-        shutil.copy(json_file_path, json_dest)
-        json_size_kb = json_dest.stat().st_size / 1024
-        click.echo(f"JSON: {json_dest} ({json_size_kb:.1f} KB)")
+        # Copy JSON file to output directory if requested
+        if include_json:
+            output.mkdir(exist_ok=True)
+            json_dest = output / json_file_path.name
+            shutil.copy(json_file_path, json_dest)
+            json_size_kb = json_dest.stat().st_size / 1024
+            click.echo(f"JSON: {json_dest} ({json_size_kb:.1f} KB)")
 
-    if gist:
-        # Inject gist preview JS and create gist
-        inject_gist_preview_js(output)
-        click.echo("Creating GitHub gist...")
-        gist_id, gist_url = create_gist(output)
-        preview_url = f"https://gisthost.github.io/?{gist_id}/index.html"
-        click.echo(f"Gist: {gist_url}")
-        click.echo(f"Preview: {preview_url}")
+        if gist:
+            # Inject gist preview JS and create gist
+            inject_gist_preview_js(output)
+            click.echo("Creating GitHub gist...")
+            gist_id, gist_url = create_gist(output)
+            preview_url = f"https://gisthost.github.io/?{gist_id}/index.html"
+            click.echo(f"Gist: {gist_url}")
+            click.echo(f"Preview: {preview_url}")
 
-    if open_browser or auto_open:
-        index_url = (output / "index.html").resolve().as_uri()
-        webbrowser.open(index_url)
+        if open_browser or auto_open:
+            index_url = (output / "index.html").resolve().as_uri()
+            webbrowser.open(index_url)
 
 
 def resolve_credentials(token, org_uuid):
@@ -1748,7 +2149,7 @@ def generate_html_from_session_data(session_data, output_dir, github_repo=None):
         pagination_html = generate_pagination_html(page_num, total_pages)
         page_template = get_template("page.html")
         page_content = page_template.render(
-            css=CSS,
+            css=get_combined_css(),
             js=JS,
             page_num=page_num,
             total_pages=total_pages,
@@ -1829,7 +2230,7 @@ def generate_html_from_session_data(session_data, output_dir, github_repo=None):
     index_pagination = generate_index_pagination_html(total_pages)
     index_template = get_template("index.html")
     index_content = index_template.render(
-        css=CSS,
+        css=get_combined_css(),
         js=JS,
         pagination_html=index_pagination,
         prompt_num=prompt_num,
@@ -2030,7 +2431,27 @@ def web_cmd(
     is_flag=True,
     help="Suppress all output except errors.",
 )
-def all_cmd(source, output, include_agents, dry_run, open_browser, quiet):
+@click.option(
+    "--since",
+    type=click.DateTime(formats=["%Y-%m-%d", "%Y-%m-%dT%H:%M:%S"]),
+    help="Only include sessions modified after this date (YYYY-MM-DD).",
+)
+@click.option(
+    "--until",
+    type=click.DateTime(formats=["%Y-%m-%d", "%Y-%m-%dT%H:%M:%S"]),
+    help="Only include sessions modified before this date (YYYY-MM-DD).",
+)
+@click.option(
+    "--project",
+    "project_filter",
+    help="Only include sessions from projects matching this name (case-insensitive substring match).",
+)
+@click.option(
+    "--min-size",
+    type=int,
+    help="Only include sessions with at least this many KB.",
+)
+def all_cmd(source, output, include_agents, dry_run, open_browser, quiet, since, until, project_filter, min_size):
     """Convert all local Claude Code sessions to a browsable HTML archive.
 
     Creates a directory structure with:
@@ -2053,6 +2474,33 @@ def all_cmd(source, output, include_agents, dry_run, open_browser, quiet):
         click.echo(f"Scanning {source}...")
 
     projects = find_all_sessions(source, include_agents=include_agents)
+
+    # Apply filters
+    if project_filter:
+        project_filter_lower = project_filter.lower()
+        projects = [p for p in projects if project_filter_lower in p["name"].lower()]
+
+    if since or until or min_size:
+        since_ts = since.timestamp() if since else None
+        until_ts = until.timestamp() if until else None
+        min_bytes = min_size * 1024 if min_size else None
+
+        for project in projects:
+            filtered_sessions = []
+            for session in project["sessions"]:
+                # Date filters
+                if since_ts and session["mtime"] < since_ts:
+                    continue
+                if until_ts and session["mtime"] > until_ts:
+                    continue
+                # Size filter
+                if min_bytes and session["size"] < min_bytes:
+                    continue
+                filtered_sessions.append(session)
+            project["sessions"] = filtered_sessions
+
+        # Remove projects with no remaining sessions
+        projects = [p for p in projects if p["sessions"]]
 
     if not projects:
         if not quiet:
@@ -2091,11 +2539,13 @@ def all_cmd(source, output, include_agents, dry_run, open_browser, quiet):
             click.echo(f"  Processed {current}/{total} sessions...")
 
     # Generate the archive using the library function
+    # Pass pre-filtered projects to avoid re-filtering in generate_batch_html
     stats = generate_batch_html(
         source,
         output,
         include_agents=include_agents,
         progress_callback=on_progress,
+        projects=projects,
     )
 
     # Report any failures

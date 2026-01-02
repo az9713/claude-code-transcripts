@@ -208,7 +208,7 @@ class TestGenerateBatchHtml:
         """Test that master index lists all projects."""
         generate_batch_html(mock_projects_dir, output_dir)
 
-        index_html = (output_dir / "index.html").read_text()
+        index_html = (output_dir / "index.html").read_text(encoding="utf-8")
         assert "project-a" in index_html
         assert "project-b" in index_html
 
@@ -216,7 +216,7 @@ class TestGenerateBatchHtml:
         """Test that master index shows session counts per project."""
         generate_batch_html(mock_projects_dir, output_dir)
 
-        index_html = (output_dir / "index.html").read_text()
+        index_html = (output_dir / "index.html").read_text(encoding="utf-8")
         # project-a has 2 sessions, project-b has 1
         assert "2 sessions" in index_html or "2 session" in index_html
         assert "1 session" in index_html
@@ -225,7 +225,7 @@ class TestGenerateBatchHtml:
         """Test that project index lists all sessions."""
         generate_batch_html(mock_projects_dir, output_dir)
 
-        project_a_index = (output_dir / "project-a" / "index.html").read_text()
+        project_a_index = (output_dir / "project-a" / "index.html").read_text(encoding="utf-8")
         # Should contain links to session directories
         assert "abc123" in project_a_index
         assert "def456" in project_a_index

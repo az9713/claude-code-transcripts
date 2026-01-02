@@ -10,6 +10,29 @@ This file provides instructions for AI assistants (like Claude) working on this 
 - **License**: Apache-2.0
 - **Repository**: https://github.com/simonw/claude-code-transcripts
 
+## Features Summary
+
+### Original Features (by Simon Willison)
+- HTML transcript generation with pagination
+- Tool renderers: Write, Edit, Bash, TodoWrite
+- GitHub commit integration
+- Gist publishing
+- Batch conversion (`all` command)
+- Session picker (local and web)
+- Search functionality in archives
+
+### Enhanced Features (Added)
+- **Dark mode** - Toggle in header, localStorage persistence, system preference detection
+- **Syntax highlighting** - Highlight.js via CDN
+- **Image lazy loading** - `loading="lazy"` on img tags
+- **7 new tool renderers** - Skill, WebFetch, WebSearch, Task, Read, Glob, Grep
+- **Markdown export** - `--format markdown` option
+- **Session filtering** - `--since`, `--until`, `--project`, `--min-size` for `all` command
+- **Custom CSS** - `--css-file` option
+- **Custom templates** - `--template-dir` option with ChoiceLoader
+- **Parallel batch processing** - ThreadPoolExecutor with 4 workers
+- **Type hints** - Added to core functions
+
 ## Quick Reference
 
 ### Package Management
@@ -102,14 +125,19 @@ The CLI is defined in `src/claude_code_transcripts/__init__.py`:
 
 ### Core Functions
 
-| Function | Line | Purpose |
-|----------|------|---------|
-| `generate_html()` | ~1204 | Main HTML generation from file |
-| `generate_html_from_session_data()` | ~1680 | Generate from session dict |
-| `generate_batch_html()` | ~306 | Batch archive generation |
-| `parse_session_file()` | ~451 | Parse JSON/JSONL files |
-| `render_message()` | ~855 | Render a single message |
-| `render_content_block()` | ~677 | Render content block (text, tool_use, etc.) |
+| Function | Purpose |
+|----------|---------|
+| `generate_html()` | Main HTML generation from file |
+| `generate_markdown()` | Generate Markdown from file |
+| `generate_html_from_session_data()` | Generate from session dict |
+| `generate_batch_html()` | Batch archive generation (parallel with ThreadPoolExecutor) |
+| `parse_session_file()` | Parse JSON/JSONL files |
+| `render_message()` | Render a single message to HTML |
+| `render_message_to_markdown()` | Render a single message to Markdown |
+| `render_content_block()` | Render content block (text, tool_use, etc.) |
+| `set_custom_template_dir()` | Set custom Jinja2 template directory |
+| `set_custom_css()` | Set custom CSS to append to defaults |
+| `get_combined_css()` | Get default + custom CSS combined |
 
 ### Rendering Functions
 
@@ -119,6 +147,13 @@ Located in `__init__.py`:
 - `render_write_tool()` - Render Write tool calls
 - `render_edit_tool()` - Render Edit tool calls
 - `render_bash_tool()` - Render Bash commands
+- `render_skill()` - Render Skill tool calls
+- `render_web_fetch()` - Render WebFetch tool calls
+- `render_web_search()` - Render WebSearch tool calls
+- `render_task()` - Render Task tool calls
+- `render_read_tool()` - Render Read tool calls
+- `render_glob_tool()` - Render Glob tool calls
+- `render_grep_tool()` - Render Grep tool calls
 - `render_user_message_content()` - User messages
 - `render_assistant_message()` - Assistant responses
 
@@ -127,11 +162,21 @@ Located in `__init__.py`:
 Templates use Jinja2 with macros in `macros.html`:
 
 - `message()` - Message wrapper with header
-- `tool_use()` - Tool invocation display
+- `tool_use()` - Generic tool invocation display
 - `tool_result()` - Tool output display
 - `commit_card()` - Git commit card
 - `todo_list()` - Task list with status icons
 - `pagination()` - Page navigation links
+- `write_tool()` - Write tool display
+- `edit_tool()` - Edit tool with diff view
+- `bash_tool()` - Bash command display
+- `skill_tool()` - Skill invocation display
+- `web_fetch_tool()` - WebFetch display with URL link
+- `web_search_tool()` - WebSearch query display
+- `task_tool()` - Task tool display
+- `read_tool()` - Read tool with file path
+- `glob_tool()` - Glob pattern display
+- `grep_tool()` - Grep search display
 
 ## Testing
 
@@ -232,7 +277,7 @@ def test_feature_name():
 - **Line length**: 88 characters (Black default)
 - **Imports**: Standard library, then third-party, then local
 - **Docstrings**: Use for public functions with Args/Returns sections
-- **Type hints**: Not required but welcome
+- **Type hints**: Added to core functions (generate_*, parse_*, render_*)
 
 ## Dependencies
 
@@ -255,13 +300,23 @@ def test_feature_name():
 
 1. **All code is in one file**: `src/claude_code_transcripts/__init__.py` contains all Python code. This is intentional for simplicity.
 
-2. **CSS and JS are embedded**: The `CSS` and `JS` constants contain all styles and scripts. Changes here affect all generated HTML.
+2. **CSS and JS are embedded**: The `CSS` and `JS` constants contain all styles and scripts. Changes here affect all generated HTML. Includes dark mode CSS variables.
 
 3. **JSONL is primary format**: Local Claude Code sessions use JSONL format. The JSON format is for API imports.
 
 4. **Gist support**: The `GIST_PREVIEW_JS` handles URL rewriting for gisthost.github.io.
 
 5. **No database**: This is a file-based tool. No persistent storage beyond generated HTML files.
+
+6. **Multiple output formats**: Supports HTML (default) and Markdown via `--format` option.
+
+7. **Parallel batch processing**: `generate_batch_html()` uses ThreadPoolExecutor (default 4 workers) for faster conversion.
+
+8. **Customization support**: Custom CSS via `--css-file` and custom templates via `--template-dir` using Jinja2's ChoiceLoader.
+
+9. **Syntax highlighting**: Uses Highlight.js loaded from CDN. Initializes automatically on page load.
+
+10. **Session filtering**: The `all` command supports `--since`, `--until`, `--project`, and `--min-size` filters.
 
 ## Documentation
 
@@ -271,6 +326,14 @@ def test_feature_name():
 - `docs/DEVELOPER_GUIDE.md` - Developer documentation
 - `docs/ARCHITECTURE.md` - System architecture
 - `docs/TROUBLESHOOTING.md` - Common issues and solutions
+
+## Acknowledgements
+
+This project is inspired by and built upon Simon Willison's work:
+- **Blog post**: [A new way to extract detailed transcripts from Claude Code](https://simonwillison.net/2025/Dec/25/claude-code-transcripts/)
+- **Original repository**: [simonw/claude-code-transcripts](https://github.com/simonw/claude-code-transcripts)
+
+The enhanced features (dark mode, syntax highlighting, new tool renderers, markdown export, session filtering, custom CSS/templates, parallel processing, and type hints) along with their documentation were generated by **Claude Code** using **Claude Opus 4.5**.
 
 ## Getting Help
 
